@@ -1,40 +1,11 @@
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
-const T = require('./texts');
-const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
-const { ADMIN_PASSWORD, DATA_KEY, PORT = 3000 } = process.env;
-const BASE_URL = (process.env.BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const T = require('./texts'), cfg = require('./config.json');
+const { ADMIN_PASSWORD, DATA_KEY, CRON_SECRET, VERCEL_PROJECT_PRODUCTION_URL: VURL, PORT = 3000 } = process.env;
+const BASE_URL = (process.env.BASE_URL || (VURL ? `https://${VURL}` : `http://localhost:${PORT}`)).replace(/\/$/, '');
 if (!ADMIN_PASSWORD || ADMIN_PASSWORD.length < 12 || !/^[0-9a-f]{64}$/i.test(DATA_KEY || '')) {
-  console.error('Configuration manquante : lancez « npm run setup » (mot de passe de 12 caractères minimum).');
-  process.exit(1);
+  throw new Error('Configuration manquante : lancez « npm run setup » (mot de passe de 12 caractères minimum).');
 }
-
-/* ---------- Stockage chiffré (AES-256-GCM) ---------- */
-const DIR = process.env.DATA_DIR || path.join(__dirname, 'data'), FILE = path.join(DIR, 'fiches.enc');
-const KEY = Buffer.from(DATA_KEY, 'hex');
-fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-function load() {
-  if (!fs.existsSync(FILE)) return { stays: [] };
-  const b = fs.readFileSync(FILE), d = crypto.createDecipheriv('aes-256-gcm', KEY, b.subarray(0, 12));
-  d.setAuthTag(b.subarray(12, 28));
-  return JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString());
-}
-function save() {
-  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
-  const body = Buffer.concat([c.update(JSON.stringify(db)), c.final()]);
-  fs.writeFileSync(FILE + '.tmp', Buffer.concat([iv, c.getAuthTag(), body]), { mode: 0o600 });
-  fs.renameSync(FILE + '.tmp', FILE);
-}
-const db = load();
-
-/* ---------- Suppression automatique après 6 mois ---------- */
-function plusMonths(d, n) { const x = new Date(d); x.setUTCMonth(x.getUTCMonth() + n); return x; }
-function purge() {
-  const before = JSON.stringify(db), now = new Date();
-  for (const s of db.stays) s.guests = s.guests.filter(g => plusMonths(g.at, 6) > now);
-  db.stays = db.stays.filter(s => s.guests.length || plusMonths(s.departure, 6) > now);
-  if (JSON.stringify(db) !== before) save();
-}
-purge(); setInterval(purge, 3600e3).unref();
+const store = require('./store');
 
 /* ---------- Outils ---------- */
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -107,12 +78,19 @@ function validate(f, lang) {
 }
 
 /* ---------- Espace hôte ---------- */
-const sessions = new Map(), fails = new Map();
-const sid = req => (/(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '') || [])[1];
-const logged = req => (sessions.get(sid(req)) || 0) > Date.now();
+// Session signée dans le cookie : fonctionne même si plusieurs serveurs répondent.
+const SIGN = crypto.createHmac('sha256', Buffer.from(DATA_KEY, 'hex')).update('session:' + ADMIN_PASSWORD).digest();
+const sign = v => crypto.createHmac('sha256', SIGN).update(v).digest('base64url');
+const same = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
+const fails = new Map();
+const cookie = (v, age) => ({ 'Set-Cookie': `sid=${v}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${BASE_URL.startsWith('https') ? '; Secure' : ''}` });
+const logged = req => {
+  const m = /(?:^|;\s*)sid=(\d+)\.([\w-]+)/.exec(req.headers.cookie || '');
+  return !!m && same(m[2], sign(m[1])) && +m[1] > Date.now();
+};
 const top = `<header class="bar"><a href="/admin"><strong>${esc(cfg.logement)}</strong></a><form method="post" action="/admin/logout"><button class="link">Se déconnecter</button></form></header>`;
 const loginPage = err => page('Espace hôte', `<main class="solo"><h1>Espace hôte</h1><form method="post" action="/admin/login"><div class="field"><label for="p">Mot de passe</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus></div>${err ? `<p class="error" role="alert">${err}</p>` : ''}<button class="primary">Se connecter</button></form></main>`);
-const adminPage = (err = '') => page('Séjours', `${top}<main class="wide"><h1>Séjours</h1>
+const adminPage = (db, err = '') => page('Séjours', `${top}<main class="wide"><h1>Séjours</h1>
 <form method="post" action="/admin/stays" class="new"><div class="field"><label for="label">Réservation</label><input id="label" name="label" maxlength="80" placeholder="Ex. Famille Martin" required></div><div class="field"><label for="a">Arrivée</label><input id="a" type="date" name="arrival" required></div><div class="field"><label for="d">Départ</label><input id="d" type="date" name="departure" required></div><button class="primary">Créer le lien</button></form>${err ? `<p class="error" role="alert">${err}</p>` : ''}
 ${db.stays.length ? `<ul class="stays">${[...db.stays].sort((a, b) => b.arrival.localeCompare(a.arrival)).map(s => `<li><div><a href="/admin/stays/${s.id}"><strong>${esc(s.label)}</strong></a><p class="hint">${fmt(s.arrival)} au ${fmt(s.departure)}</p></div><span>${s.guests.length} fiche${s.guests.length > 1 ? 's' : ''}</span><button type="button" data-copy="${esc(BASE_URL)}/s/${s.token}">Copier le lien</button></li>`).join('')}</ul>` : '<p class="empty">Aucun séjour. Créez-en un ci-dessus, puis envoyez le lien à votre voyageur.</p>'}</main>`);
 function stayPage(s) {
@@ -135,49 +113,68 @@ async function handle(req, res) {
   let m;
   if ((m = /^\/s\/([\w-]{24})$/.exec(p))) {
     const lang = ['fr', 'en'].includes(url.searchParams.get('lang')) ? url.searchParams.get('lang') : /^fr/i.test(req.headers['accept-language'] || '') ? 'fr' : 'en', t = T[lang];
-    const stay = db.stays.find(s => s.token === m[1]);
-    if (!stay || stay.departure < today()) return send(res, 404, message(t.expired, t.expiredText, lang));
+    const find = db => db.stays.find(s => s.token === m[1] && s.departure >= today());
+    const stay = find(await store.load());
+    if (!stay) return send(res, 404, message(t.expired, t.expiredText, lang));
     if (url.searchParams.has('ok')) return send(res, 200, page(t.thanks, `<main class="solo"><h1>${t.thanks}</h1><p>${t.thanksText}</p><a class="primary" href="?lang=${lang}">${t.another}</a></main>`, lang));
     if (!post) return send(res, 200, guestPage(stay, lang));
     const f = await readForm(req), { g, e } = validate(f, lang);
     if (Object.keys(e).length) return send(res, 422, guestPage(stay, lang, f, e));
-    if (stay.guests.length >= 30) return send(res, 429, message(t.expired, t.expiredText, lang));
-    stay.guests.push({ id: token(), at: new Date().toISOString(), ...g }); save();
+    const saved = await store.update(db => {
+      const s = find(db);
+      if (!s || s.guests.length >= 30) return false;
+      s.guests.push({ id: token(), at: new Date().toISOString(), ...g });
+    });
+    if (saved === false) return send(res, 409, message(t.expired, t.expiredText, lang));
     return redirect(res, `${p}?lang=${lang}&ok=1`);
   }
   if (p === '/admin/login' && post) {
-    const ip = req.socket.remoteAddress, f = fails.get(ip);
+    const ip = (process.env.VERCEL && req.headers['x-real-ip']) || req.socket.remoteAddress, f = fails.get(ip);
     if (f && f.n >= 10 && f.until > Date.now()) return send(res, 429, loginPage('Trop d’essais. Réessayez dans 15 minutes.'));
     const { password } = await readForm(req);
-    if (!crypto.timingSafeEqual(sha(password), sha(ADMIN_PASSWORD))) {
+    if (!same(password, ADMIN_PASSWORD)) {
       fails.set(ip, { n: (f && f.until > Date.now() ? f.n : 0) + 1, until: Date.now() + 9e5 });
       return send(res, 401, loginPage('Mot de passe incorrect.'));
     }
-    fails.delete(ip); const id = token(); sessions.set(id, Date.now() + 8 * 3600e3);
-    return redirect(res, '/admin', { 'Set-Cookie': `sid=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${BASE_URL.startsWith('https') ? '; Secure' : ''}` });
+    fails.delete(ip); const exp = String(Date.now() + 8 * 3600e3);
+    return redirect(res, '/admin', cookie(`${exp}.${sign(exp)}`, 28800));
+  }
+  if (p === '/api/purge') { // appelée chaque jour par Vercel
+    if (!CRON_SECRET || !same(req.headers.authorization, `Bearer ${CRON_SECRET}`)) return send(res, 401, '');
+    await store.update(() => {}); return send(res, 200, 'ok');
   }
   if (p === '/admin' || p.startsWith('/admin/')) {
     if (!logged(req)) return send(res, 401, loginPage());
-    if (p === '/admin' && !post) return send(res, 200, adminPage());
-    if (p === '/admin/logout' && post) { sessions.delete(sid(req)); return redirect(res, '/admin'); }
+    if (p === '/admin' && !post) return send(res, 200, adminPage(await store.load()));
+    if (p === '/admin/logout' && post) return redirect(res, '/admin', cookie('', 0));
     if (p === '/admin/stays' && post) {
       const f = await readForm(req), label = String(f.label || '').trim().slice(0, 80);
-      if (!label || !isDate(f.arrival) || !isDate(f.departure) || f.departure <= f.arrival) return send(res, 422, adminPage('Indiquez un nom et une date de départ postérieure à l’arrivée.'));
-      db.stays.push({ id: token(), token: token(), label, arrival: f.arrival, departure: f.departure, guests: [] }); save();
+      if (!label || !isDate(f.arrival) || !isDate(f.departure) || f.departure <= f.arrival) return send(res, 422, adminPage(await store.load(), 'Indiquez un nom et une date de départ postérieure à l’arrivée.'));
+      await store.update(db => { db.stays.push({ id: token(), token: token(), label, arrival: f.arrival, departure: f.departure, guests: [] }); });
       return redirect(res, '/admin');
     }
     m = /^\/admin\/stays\/([\w-]{24})(?:\/guests\/([\w-]{24}))?(\/delete)?$/.exec(p);
-    const s = m && db.stays.find(x => x.id === m[1]);
+    const s = m && (await store.load()).stays.find(x => x.id === m[1]);
     if (s && !post && !m[2] && !m[3]) return send(res, 200, stayPage(s));
     if (s && post && m[3]) {
-      if (m[2]) s.guests = s.guests.filter(g => g.id !== m[2]); else db.stays = db.stays.filter(x => x !== s);
-      save(); return redirect(res, m[2] ? `/admin/stays/${s.id}` : '/admin');
+      await store.update(db => {
+        const x = db.stays.find(x => x.id === s.id);
+        if (!x) return false;
+        if (m[2]) x.guests = x.guests.filter(g => g.id !== m[2]); else db.stays = db.stays.filter(y => y !== x);
+      });
+      return redirect(res, m[2] ? `/admin/stays/${s.id}` : '/admin');
     }
   }
   if (p === '/') return send(res, 200, message(cfg.logement, 'Pour remplir votre fiche, ouvrez le lien envoyé par votre hôte. / To check in, open the link your host sent you.'));
   send(res, 404, message('Page introuvable', 'Vérifiez l’adresse du lien.'));
 }
-http.createServer((req, res) => handle(req, res).catch(e => {
+const app = (req, res) => handle(req, res).catch(e => {
   if (!e.status) console.error(e.message); // jamais de données voyageur dans les journaux
   if (!res.headersSent && !res.destroyed) send(res, e.status || 500, message('Erreur', 'Réessayez dans un instant.'));
-})).listen(PORT, () => console.log(`Site prêt : ${BASE_URL}/admin`));
+});
+module.exports = app;
+if (require.main === module) {
+  http.createServer(app).listen(PORT, () => console.log(`Site prêt : ${BASE_URL}/admin`));
+  const purge = () => store.update(() => {}).catch(e => console.error(e.message));
+  purge(); setInterval(purge, 24 * 3600e3).unref();
+}
