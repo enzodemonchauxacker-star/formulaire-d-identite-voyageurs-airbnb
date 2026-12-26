@@ -1,0 +1,31 @@
+:root{--ink:#14343b;--soft:#506a70;--line:#8ba1a6;--bg:#fff;--tint:#e8f0f1;--accent:#a63d1f;--deep:#14444d}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;color:var(--ink);background:var(--bg);font:17px/1.5 "Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif}
+h1{font-size:2.1rem;line-height:1.15;margin:0 0 .5rem;font-weight:650;text-wrap:balance}
+h2{font-size:1.25rem;margin:2.25rem 0 .5rem}p{margin:0 0 .75rem}a{color:var(--deep)}
+.split{display:grid;grid-template-columns:minmax(260px,34%) 1fr;min-height:100vh}
+aside{background:var(--deep);color:#fff;padding:2.5rem;display:flex;flex-direction:column;gap:2.5rem}
+aside nav{display:flex;gap:1.25rem}aside a{color:#fff;text-decoration:none;padding:.35rem 0}aside a[aria-current]{border-bottom:2px solid #fff}
+.place{font-size:1.7rem;line-height:1.2;font-weight:650;margin-bottom:.4rem;overflow-wrap:anywhere}
+aside dl{margin:0;display:grid;gap:1.25rem}dt{font-size:.9rem;opacity:.8}dd{margin:0;overflow-wrap:anywhere;white-space:pre-line}aside dd{font-size:1.25rem}
+.split main{padding:2.5rem clamp(1.25rem,5vw,4.5rem) 4rem;max-width:860px;width:100%}
+.lead,.hint{color:var(--soft)}.hint{font-size:.92rem;margin-bottom:.4rem}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 1.5rem;margin-top:1rem}.field{margin-bottom:1.15rem;min-width:0}
+label,.label{display:block;font-weight:600;margin-bottom:.3rem}
+input,select,textarea{width:100%;min-height:48px;font:inherit;color:inherit;background:#fff;border:1px solid var(--line);border-radius:6px;padding:.6rem .75rem}
+[aria-invalid]{border:2px solid var(--accent)}:focus-visible{outline:3px solid #2d8fa0;outline-offset:2px}
+canvas{display:block;width:100%;aspect-ratio:10/3;background:var(--tint);border-radius:6px;touch-action:none;cursor:crosshair}
+button,.primary{font:inherit;font-weight:600;min-height:48px;padding:.6rem 1.15rem;border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+button:hover{background:var(--tint)}.primary{display:inline-block;background:var(--deep);border-color:var(--deep);color:#fff;text-decoration:none}.primary:hover{background:#0d3037}
+.link{border:0;background:none;padding:.4rem 0;color:var(--deep);text-decoration:underline}.link:hover{background:none}.danger{color:var(--accent)}
+.error{color:var(--accent);font-size:.92rem;margin:.35rem 0}.alert{border:2px solid var(--accent);border-radius:6px;padding:.75rem 1rem}
+#guest>.primary{margin-top:1rem}.privacy{margin-top:3rem;font-size:.92rem;color:var(--soft);max-width:65ch}.privacy h2{font-size:1rem;color:var(--ink)}
+.solo{max-width:480px;margin:0 auto;padding:16vh 1.25rem 3rem}.solo form{margin-top:1.5rem}
+.bar{background:var(--deep);color:#fff;display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.5rem clamp(1.25rem,4vw,3rem)}.bar a,.bar .link{color:#fff}.bar a{text-decoration:none}
+.wide{max-width:1000px;margin:0 auto;padding:2.5rem 1.25rem 4rem}
+.new{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:1rem;align-items:end;margin:1.5rem 0 2rem}.new .field{margin:0}
+.stays{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}.stays li{display:grid;grid-template-columns:1fr auto auto;gap:1.5rem;align-items:center;padding:1rem 0;border-bottom:1px solid var(--line)}.stays p{margin:0}
+.empty{background:var(--tint);border-radius:6px;padding:1.5rem}.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.25rem 0 2rem}
+article{border-top:1px solid var(--line);padding-bottom:1.5rem}article h2{margin-top:1.5rem}article dl{display:grid;grid-template-columns:1fr 1fr;gap:1rem 2rem}article img{display:block;width:260px;max-width:100%}
+@media(max-width:760px){.split{display:block}aside{padding:1.25rem;gap:1.25rem}aside dl{grid-template-columns:1fr 1fr}aside dd{font-size:1.05rem}.grid,.new{grid-template-columns:1fr}.grid{gap:0}.split main{padding-top:2rem}.stays li{grid-template-columns:1fr auto}.stays li button{grid-column:1/-1}#guest>.primary{width:100%}}
+@media print{.noprint,.bar,.wide>h1,.wide>p{display:none!important}.wide{padding:0}article{border:0;break-after:page}}

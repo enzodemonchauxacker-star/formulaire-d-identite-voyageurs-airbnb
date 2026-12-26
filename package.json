@@ -1,0 +1,7 @@
+{
+  "name": "fiche-voyageur",
+  "private": true,
+  "version": "1.0.0",
+  "engines": { "node": ">=22.9" },
+  "scripts": { "setup": "node setup.js", "start": "node --env-file-if-exists=.env server.js" }
+}
