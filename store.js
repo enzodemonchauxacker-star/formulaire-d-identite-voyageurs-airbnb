@@ -47,6 +47,8 @@ function normalize(db) { // anciennes sauvegardes : uniquement des séjours manu
   for (const s of db.stays) {
     if (!s.source) s.source = 'manual';
     if (!Array.isArray(s.guests)) s.guests = [];
+    if (s.nameLocked) s.nameLocked = true;
+    else delete s.nameLocked;
   }
   for (const l of db.listings) {
     if (!Array.isArray(l.ignored)) l.ignored = [];

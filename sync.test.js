@@ -1,6 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { applyFeed, rememberIgnored } = require('./sync');
+const { applyFeed, rememberIgnored, renameStay, hasCustomName } = require('./sync');
 
 const listing = { id: 'list1', name: 'Studio centre', ignored: [] };
 const booking = (uid, arrival, departure, summary = 'Reserved', description = '') =>
@@ -44,5 +44,36 @@ describe('applyFeed', () => {
     const db = { stays: [], listings: [listing] };
     applyFeed(db, listing, 'booking', [booking('old', '2025-01-01', '2025-01-05', 'CLOSED - Not available')]);
     assert.equal(db.stays.length, 0);
+  });
+  it('conserve le nom saisi par l’hôte lors d’une resynchronisation iCal', () => {
+    const db = { stays: [], listings: [listing] };
+    applyFeed(db, listing, 'booking', [booking('b-stay', '2027-09-01', '2027-09-04', 'CLOSED - Not available')]);
+    assert.equal(db.stays[0].label, 'Réservation Booking');
+    renameStay(db, db.stays[0].id, 'Montrone Marco');
+    assert.equal(db.stays[0].nameLocked, true);
+    assert.equal(hasCustomName(db.stays[0]), true);
+    const again = applyFeed(db, listing, 'booking', [booking('b-stay', '2027-09-02', '2027-09-05', 'CLOSED - Not available')]);
+    assert.equal(again.updated, 1);
+    assert.equal(db.stays[0].label, 'Montrone Marco');
+    assert.equal(db.stays[0].icalLabel, 'Réservation Booking');
+    assert.equal(db.stays[0].arrival, '2027-09-02');
+    assert.equal(db.stays[0].departure, '2027-09-05');
+  });
+  it('met à jour le libellé automatique tant que l’hôte n’a pas renommé le séjour', () => {
+    const db = { stays: [], listings: [listing] };
+    applyFeed(db, listing, 'airbnb', [booking('u2', '2027-10-01', '2027-10-03', 'Reserved')]);
+    assert.equal(db.stays[0].label, 'Réservation Airbnb');
+    applyFeed(db, listing, 'airbnb', [booking('u2', '2027-10-01', '2027-10-03', 'Reserved', 'Reservation URL: https://www.airbnb.com/reservation/itinerary?code=HMRD5FE4UZ')]);
+    assert.equal(db.stays[0].label, 'Airbnb · HMRD5FE4UZ');
+  });
+  it('n’écrase pas un nom déjà distinct du libellé iCal, même sans indicateur nameLocked', () => {
+    const db = { stays: [{
+      id: 'staylegacy000000000001', token: 'toklegacy0000000000001', label: 'Mathias Pesses',
+      icalLabel: 'Airbnb · HMRD5FE4UZ', arrival: '2027-11-01', departure: '2027-11-04', guests: [],
+      source: 'airbnb', listingId: listing.id, listingName: listing.name, icalUid: 'legacy', icalSource: 'airbnb'
+    }], listings: [listing] };
+    applyFeed(db, listing, 'airbnb', [booking('legacy', '2027-11-02', '2027-11-05', 'Reserved', 'Reservation URL: https://www.airbnb.com/reservation/itinerary?code=HMRD5FE4UZ')]);
+    assert.equal(db.stays[0].label, 'Mathias Pesses');
+    assert.equal(db.stays[0].arrival, '2027-11-02');
   });
 });

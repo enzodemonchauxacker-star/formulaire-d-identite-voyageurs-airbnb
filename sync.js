@@ -15,6 +15,23 @@ function ignoredHas(listing, source, uid) {
   return (listing.ignored || []).some(x => x.source === source && x.uid === uid);
 }
 function stayKey(s) { return s.listingId && s.icalSource && s.icalUid ? `${s.listingId}:${s.icalSource}:${s.icalUid}` : ''; }
+const AUTO_LABEL = /^(Réservation (Booking|Airbnb)|(Airbnb|Booking) · )/;
+function isAutoLabel(label) { return !label || AUTO_LABEL.test(label); }
+// Nom saisi par l’hôte, ou déjà distinct du libellé iCal : la synchro ne doit pas l’écraser.
+function hasCustomName(stay) {
+  if (!stay) return false;
+  if (stay.nameLocked) return true;
+  if (stay.label && stay.icalLabel && stay.label !== stay.icalLabel) return true;
+  if (stay.label && !stay.icalLabel && stay.icalUid && !isAutoLabel(stay.label)) return true;
+  return false;
+}
+function renameStay(db, id, label) {
+  const stay = (db.stays || []).find(s => s.id === id);
+  if (!stay) return false;
+  stay.label = label;
+  stay.nameLocked = true;
+  return stay;
+}
 
 function isStale(db, now = Date.now()) {
   return listingsOf(db).some(l => (l.airbnbUrl || l.bookingUrl) && (!l.lastSync || now - Date.parse(l.lastSync) > STALE_MS));
@@ -41,10 +58,9 @@ function applyFeed(db, listing, source, events) {
       if (existing.arrival !== ev.arrival) { existing.arrival = ev.arrival; changed = true; }
       if (existing.departure !== ev.departure) { existing.departure = ev.departure; changed = true; }
       if (existing.listingName !== listing.name) { existing.listingName = listing.name; changed = true; }
-      if (!existing.label || existing.label === existing.icalLabel) {
-        if (existing.label !== label) { existing.label = label; changed = true; }
-        existing.icalLabel = label;
-      }
+      const custom = hasCustomName(existing);
+      if (existing.icalLabel !== label) existing.icalLabel = label;
+      if (!custom && existing.label !== label) { existing.label = label; changed = true; }
       existing.source = source;
       if (changed) updated++;
     } else {
@@ -121,4 +137,4 @@ function rememberIgnored(db, stay) {
   if (!ignoredHas(listing, stay.icalSource, stay.icalUid)) listing.ignored.push({ source: stay.icalSource, uid: stay.icalUid });
 }
 
-module.exports = { STALE_MS, isStale, applyFeed, syncListings, rememberIgnored, stayKey };
+module.exports = { STALE_MS, isStale, applyFeed, syncListings, rememberIgnored, stayKey, hasCustomName, renameStay, isAutoLabel };

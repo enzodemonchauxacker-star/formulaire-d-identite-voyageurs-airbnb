@@ -28,15 +28,32 @@ function send(res, code, body, headers = {}) {
   res.end(body);
 }
 const redirect = (res, to, headers) => send(res, 303, '', { Location: to, ...headers });
+const sendJson = (res, code, body) => send(res, code, JSON.stringify(body), { 'Content-Type': 'application/json; charset=utf-8' });
 const page = (title, body, lang = 'fr') => `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head><body>${body}</body></html>`;
 const message = (title, text, lang) => page(title, `<main class="solo"><h1>${esc(title)}</h1><p>${esc(text)}</p></main>`, lang);
-function readForm(req) {
+function readBody(req) {
   return new Promise((ok, ko) => {
     let n = 0; const parts = [];
     req.on('data', d => { n += d.length; if (n > 4e5) { ko(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); } else parts.push(d); });
-    req.on('end', () => ok(Object.fromEntries(new URLSearchParams(Buffer.concat(parts).toString()))));
+    req.on('end', () => ok(Buffer.concat(parts).toString()));
     req.on('error', ko);
   });
+}
+function readForm(req) {
+  return readBody(req).then(s => Object.fromEntries(new URLSearchParams(s)));
+}
+function readJson(req) {
+  return readBody(req).then(s => {
+    if (!String(s || '').trim()) return {};
+    try { return JSON.parse(s); }
+    catch { throw Object.assign(new Error('json'), { status: 400 }); }
+  });
+}
+const stayLabel = v => String(v || '').trim().slice(0, 80);
+async function readStayLabel(req) {
+  const type = String(req.headers['content-type'] || '');
+  const f = type.includes('application/json') ? await readJson(req) : await readForm(req);
+  return stayLabel(f && (f.label || f.name));
 }
 
 /* ---------- Page voyageur ---------- */
@@ -139,20 +156,25 @@ ${draft && err ? `<p class="error" role="alert">${esc(err)}</p>` : ''}
 <form method="post" action="/admin/listings" class="listing-form">${listingFields(draft || {})}<div><button class="primary">Ajouter l’annonce</button></div></form>
 ${listings.length ? `<ul class="stays listings">${listings.map(l => `<li><div><a href="/admin/listings/${l.id}"><strong>${esc(l.name)}</strong></a><p class="hint">${esc(platforms(l))}${l.lastSync ? ` · synchronisé le ${fmtWhen(l.lastSync)} · ${l.lastAdded || 0} ajouté${(l.lastAdded || 0) > 1 ? 's' : ''}, ${l.lastUpdated || 0} mis à jour` : ' · jamais synchronisé'}</p>${l.lastError ? `<p class="error">${esc(l.lastError)}</p>` : ''}</div><form method="post" action="/admin/listings/${l.id}/sync"><button>Synchroniser</button></form><a href="/admin/listings/${l.id}">Modifier</a></li>`).join('')}</ul>` : '<p class="empty">Aucune annonce connectée. Ajoutez un lien iCal pour importer les réservations Airbnb ou Booking.com.</p>'}</main>`);
 };
-function listingPage(l, err = '', draft = l) {
+function listingPage(l, err = '', draft = l, stays = []) {
+  const rows = [...stays].sort((a, b) => b.arrival.localeCompare(a.arrival));
   return page(l.name, `${top}<main class="wide"><p><a href="/admin">Tous les séjours</a></p><h1>${esc(l.name)}</h1>${icalHint}
 ${err ? `<p class="error" role="alert">${esc(err)}</p>` : ''}
 <form method="post" action="/admin/listings/${l.id}" class="listing-form">${listingFields(draft)}<div class="actions"><button class="primary">Enregistrer</button></div></form>
-<form method="post" action="/admin/listings/${l.id}/delete" data-confirm="Retirer cette annonce ? Les séjours déjà importés et leurs fiches seront conservés."><button class="danger">Supprimer l’annonce</button></form></main>`);
+<form method="post" action="/admin/listings/${l.id}/delete" data-confirm="Retirer cette annonce ? Les séjours déjà importés et leurs fiches seront conservés."><button class="danger">Supprimer l’annonce</button></form>
+<h2>Séjours de cette annonce</h2>
+${rows.length ? `<ul class="stays">${rows.map(s => `<li><div><a href="/admin/stays/${s.id}"><strong>${esc(s.label)}</strong></a><p class="hint">${esc(stayMeta(s))}</p></div><span>${s.guests.length} fiche${s.guests.length > 1 ? 's' : ''}</span><a href="/admin/stays/${s.id}">Renommer</a></li>`).join('')}</ul>` : '<p class="empty">Aucun séjour importé pour cette annonce.</p>'}</main>`);
 }
 function syncRedirect(r) {
   const q = new URLSearchParams({ ajoute: String(r.added || 0), maj: String(r.updated || 0) });
   if (r.errors && r.errors.length) q.set('err', '1');
   return '/admin?' + q;
 }
-function stayPage(s) {
+function stayPage(s, err = '', notice = '', draft = s.label) {
   const row = (k, v) => v ? `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>` : '';
   return page(s.label, `${top}<main class="wide"><p class="noprint"><a href="/admin">Tous les séjours</a></p><h1>${esc(s.label)}</h1><p>${esc(stayMeta(s))}</p>
+${notice ? `<p class="notice noprint" role="status">${esc(notice)}</p>` : ''}${err ? `<p class="error noprint" role="alert">${esc(err)}</p>` : ''}
+<form method="post" action="/admin/stays/${s.id}" class="rename noprint"><div class="field"><label for="label">Nom du voyageur</label><p class="hint" id="label-h">Les calendriers Airbnb et Booking.com n’indiquent souvent pas le vrai nom. Indiquez-le ici pour retrouver le séjour. Les prochaines synchronisations conserveront ce nom.</p><input id="label" name="label" maxlength="80" value="${esc(draft)}" placeholder="Ex. Mathias Pesses" required aria-describedby="label-h"${err ? ' aria-invalid="true"' : ''}></div><button class="primary">Enregistrer</button></form>
 <div class="actions noprint"><button type="button" data-copy="${esc(BASE_URL)}/s/${s.token}">Copier le lien voyageur</button>${s.guests.length ? '<button type="button" id="print">Imprimer les fiches</button>' : ''}<form method="post" action="/admin/stays/${s.id}/delete" data-confirm="Supprimer ce séjour et toutes ses fiches ?"><button class="danger">Supprimer le séjour</button></form></div>
 ${s.guests.map(g => `<article><h2>${esc(g.last)} ${esc(g.first)}</h2><dl>${row('Nationalité', country(g.nationality, 'fr'))}${row('Date de naissance', g.birthDate && fmt(g.birthDate))}${row('Lieu de naissance', g.birthPlace)}${row('Domicile habituel', g.address)}${row('Téléphone', g.phone)}${row('E-mail', g.email)}${row('Arrivée', fmt(s.arrival))}${row('Départ prévu', fmt(s.departure))}${row('Enfants de moins de 15 ans', g.children)}</dl>${g.signature ? `<p class="hint">Signature, le ${fmt(g.at)}</p><img src="${esc(g.signature)}" alt="Signature">` : ''}<form class="noprint" method="post" action="/admin/stays/${s.id}/guests/${g.id}/delete" data-confirm="Supprimer cette fiche ?"><button class="link">Supprimer la fiche</button></form></article>`).join('') || '<p class="empty">Aucune fiche reçue pour ce séjour.</p>'}</main>`);
 }
@@ -160,12 +182,15 @@ ${s.guests.map(g => `<article><h2>${esc(g.last)} ${esc(g.first)}</h2><dl>${row('
 /* ---------- Routes ---------- */
 const FILES = { '/style.css': 'text/css', '/app.js': 'text/javascript' };
 async function handle(req, res) {
-  const url = new URL(req.url, 'http://x'), p = url.pathname, post = req.method === 'POST';
-  if (!post && req.method !== 'GET') return send(res, 405, '');
+  const url = new URL(req.url, 'http://x'), p = url.pathname, post = req.method === 'POST', patch = req.method === 'PATCH';
+  if (!post && !patch && req.method !== 'GET') return send(res, 405, '');
   if (FILES[p]) return send(res, 200, fs.readFileSync(path.join(__dirname, 'public', p)), { 'Content-Type': FILES[p] + '; charset=utf-8' });
-  if (post) { // protection CSRF
+  if (post || patch) { // protection CSRF
     let host; try { host = new URL(req.headers.origin).host; } catch {}
-    if (host !== req.headers.host && host !== new URL(BASE_URL).host) return send(res, 403, message('Requête refusée', 'Rechargez la page puis réessayez.'));
+    if (host !== req.headers.host && host !== new URL(BASE_URL).host) {
+      if (p.startsWith('/api/')) return sendJson(res, 403, { error: 'Requête refusée. Rechargez la page puis réessayez.' });
+      return send(res, 403, message('Requête refusée', 'Rechargez la page puis réessayez.'));
+    }
   }
   let m;
   if ((m = /^\/s\/([\w-]{24})$/.exec(p))) {
@@ -204,6 +229,20 @@ async function handle(req, res) {
     if (!CRON_SECRET || !same(req.headers.authorization, `Bearer ${CRON_SECRET}`)) return send(res, 401, '');
     await sync.syncListings(); return send(res, 200, 'ok');
   }
+  m = /^\/api\/stays\/([\w-]{24})$/.exec(p);
+  if (m) {
+    if (!logged(req)) return sendJson(res, 401, { error: 'Connexion requise.' });
+    if (!patch && !post) return sendJson(res, 405, { error: 'Méthode non autorisée.' });
+    const stay = (await store.load()).stays.find(x => x.id === m[1]);
+    if (!stay) return sendJson(res, 404, { error: 'Séjour introuvable.' });
+    let label;
+    try { label = await readStayLabel(req); }
+    catch (e) { return sendJson(res, e.status || 400, { error: 'Requête invalide.' }); }
+    if (!label) return sendJson(res, 422, { error: 'Indiquez le nom du voyageur.' });
+    const saved = await store.update(db => sync.renameStay(db, stay.id, label));
+    if (saved === false) return sendJson(res, 404, { error: 'Séjour introuvable.' });
+    return sendJson(res, 200, { ok: true, id: stay.id, label });
+  }
   if (p === '/admin' || p.startsWith('/admin/')) {
     if (!logged(req)) return send(res, 401, loginPage());
     if (p === '/admin' && !post) {
@@ -239,9 +278,11 @@ async function handle(req, res) {
     }
     m = /^\/admin\/listings\/([\w-]{24})(?:\/(sync|delete))?$/.exec(p);
     if (m) {
-      const listing = (await store.load()).listings.find(x => x.id === m[1]);
+      const db = await store.load();
+      const listing = db.listings.find(x => x.id === m[1]);
       if (!listing) return send(res, 404, message('Page introuvable', 'Vérifiez l’adresse du lien.'));
-      if (!post && !m[2]) return send(res, 200, listingPage(listing));
+      const listingStays = db.stays.filter(s => s.listingId === listing.id);
+      if (!post && !m[2]) return send(res, 200, listingPage(listing, '', listing, listingStays));
       if (post && m[2] === 'sync') {
         try { return redirect(res, syncRedirect(await sync.syncListings(listing.id))); }
         catch { return send(res, 502, adminPage(await store.load(), 'La synchronisation a échoué. Réessayez dans un instant.')); }
@@ -252,7 +293,7 @@ async function handle(req, res) {
       }
       if (post && !m[2]) {
         const f = await readListingForm(req);
-        if (f.error) return send(res, 422, listingPage(listing, f.error, f));
+        if (f.error) return send(res, 422, listingPage(listing, f.error, f, listingStays));
         await store.update(db => {
           const x = db.listings.find(l => l.id === listing.id);
           if (!x) return false;
@@ -264,7 +305,14 @@ async function handle(req, res) {
     }
     m = /^\/admin\/stays\/([\w-]{24})(?:\/guests\/([\w-]{24}))?(\/delete)?$/.exec(p);
     const s = m && (await store.load()).stays.find(x => x.id === m[1]);
-    if (s && !post && !m[2] && !m[3]) return send(res, 200, stayPage(s));
+    if (s && !post && !m[2] && !m[3]) return send(res, 200, stayPage(s, '', url.searchParams.has('ok') ? 'Nom enregistré.' : ''));
+    if (s && post && !m[2] && !m[3]) {
+      const f = await readForm(req), label = stayLabel(f.label);
+      if (!label) return send(res, 422, stayPage(s, 'Indiquez le nom du voyageur.', '', String(f.label || '')));
+      const saved = await store.update(db => sync.renameStay(db, s.id, label));
+      if (saved === false) return send(res, 404, message('Page introuvable', 'Vérifiez l’adresse du lien.'));
+      return redirect(res, `/admin/stays/${s.id}?ok=1`);
+    }
     if (s && post && m[3]) {
       await store.update(db => {
         const x = db.stays.find(x => x.id === s.id);
