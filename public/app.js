@@ -19,3 +19,4 @@ document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click'
 }));
 document.querySelectorAll('[data-confirm]').forEach(f => f.addEventListener('submit', e => { if (!confirm(f.dataset.confirm)) e.preventDefault(); }));
 $('#print')?.addEventListener('click', () => print());
+document.querySelector('[role=alert]')?.scrollIntoView({ block: 'center' });
