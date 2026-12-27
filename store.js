@@ -24,15 +24,48 @@ const local = {
     fs.renameSync(FILE + '.tmp', FILE);
   }
 };
+const bareEtag = e => String(e || '').trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
+const sameEtag = (a, b) => !!bareEtag(a) && bareEtag(a) === bareEtag(b);
+const missingBlob = e => e && (e.name === 'BlobNotFoundError' || /does not exist|not found/i.test(e.message || ''));
+const conflict = e => e && (e.name === 'BlobPreconditionFailedError' || /ETag mismatch|Precondition failed/i.test(e.message || ''));
+function bypassBlobCache() {
+  if (!useBlob || globalThis.__ficheBlobNoStore) return;
+  globalThis.__ficheBlobNoStore = true;
+  const nativeFetch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) => {
+    const url = String(typeof input === 'string' ? input : input && input.url || '');
+    if (/\.blob\.vercel-storage\.com\//.test(url)) return nativeFetch(input, { ...init, cache: 'no-store' });
+    return nativeFetch(input, init);
+  };
+}
+bypassBlobCache();
+const blobSdk = () => require('@vercel/blob');
+async function blobHead() {
+  try { return await blobSdk().head(NAME); }
+  catch (e) { if (missingBlob(e)) return null; throw e; }
+}
 const blob = {
   async read() {
-    const r = await require('@vercel/blob').get(NAME, { access: 'private', useCache: false });
-    return r ? { bytes: Buffer.from(await new Response(r.stream).arrayBuffer()), etag: r.blob.etag } : {};
+    bypassBlobCache();
+    for (let i = 0; i < 4; i++) {
+      const meta = await blobHead();
+      const r = await blobSdk().get(NAME, {
+        access: 'private', useCache: false,
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
+      });
+      if (!meta && !r) return {};
+      if (!r) continue;
+      const bytes = Buffer.from(await new Response(r.stream).arrayBuffer());
+      const etag = (meta && meta.etag) || r.blob.etag;
+      if (!meta || !r.blob.etag || sameEtag(meta.etag, r.blob.etag)) return { bytes, etag };
+    }
+    throw Object.assign(new Error('Lecture Blob incohérente, réessayez.'), { status: 503 });
   },
   // N’écrit que si personne n’a modifié le fichier depuis sa lecture.
   async write(bytes, etag) {
-    await require('@vercel/blob').put(NAME, bytes, {
+    await blobSdk().put(NAME, bytes, {
       access: 'private', contentType: 'application/octet-stream', cacheControlMaxAge: 60,
+      addRandomSuffix: false,
       ...(etag ? { allowOverwrite: true, ifMatch: etag } : { allowOverwrite: false })
     });
   }
@@ -76,11 +109,11 @@ function update(fn) {
       if (result === false) return false;
       try { await backend.write(encrypt(db), etag); return result; }
       catch (e) {
-        if (i >= 5) throw e;
+        if (i >= 5 || (!conflict(e) && e.status !== 503)) throw e;
         await new Promise(r => setTimeout(r, 100 * 2 ** i * (0.5 + Math.random())));
       }
     }
   };
   return (queue = queue.then(run, run));
 }
-module.exports = { load: async () => (await read()).db, update };
+module.exports = { load: async () => (await read()).db, update, conflict };
