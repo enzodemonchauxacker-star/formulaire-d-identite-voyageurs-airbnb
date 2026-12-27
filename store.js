@@ -40,6 +40,21 @@ const blob = {
 const backend = useBlob ? blob : local;
 
 const plusMonths = (d, n) => { const x = new Date(d); x.setUTCMonth(x.getUTCMonth() + n); return x; };
+function normalize(db) { // anciennes sauvegardes : uniquement des séjours manuels
+  if (!db || typeof db !== 'object') db = {};
+  if (!Array.isArray(db.stays)) db.stays = [];
+  if (!Array.isArray(db.listings)) db.listings = [];
+  for (const s of db.stays) {
+    if (!s.source) s.source = 'manual';
+    if (!Array.isArray(s.guests)) s.guests = [];
+  }
+  for (const l of db.listings) {
+    if (!Array.isArray(l.ignored)) l.ignored = [];
+    l.airbnbUrl = l.airbnbUrl || '';
+    l.bookingUrl = l.bookingUrl || '';
+  }
+  return db;
+}
 function dropExpired(db) { // conservation : 6 mois
   const now = new Date();
   for (const s of db.stays) s.guests = s.guests.filter(g => plusMonths(g.at, 6) > now);
@@ -48,7 +63,7 @@ function dropExpired(db) { // conservation : 6 mois
 }
 async function read() {
   const { bytes, etag } = await backend.read();
-  return { db: dropExpired(bytes ? decrypt(bytes) : { stays: [] }), etag };
+  return { db: dropExpired(normalize(bytes ? decrypt(bytes) : { stays: [], listings: [] })), etag };
 }
 let queue = Promise.resolve();
 // Applique fn(db) puis enregistre ; si fn renvoie false, rien n’est écrit.

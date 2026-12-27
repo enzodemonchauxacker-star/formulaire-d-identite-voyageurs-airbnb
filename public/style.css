@@ -25,7 +25,11 @@ button:hover{background:var(--tint)}.primary{display:inline-block;background:var
 .wide{max-width:1000px;margin:0 auto;padding:2.5rem 1.25rem 4rem}
 .new{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:1rem;align-items:end;margin:1.5rem 0 2rem}.new .field{margin:0}
 .stays{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}.stays li{display:grid;grid-template-columns:1fr auto auto;gap:1.5rem;align-items:center;padding:1rem 0;border-bottom:1px solid var(--line)}.stays p{margin:0}
+.syncbar{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin:0 0 1.25rem}.syncbar p{margin:0}
+.notice{background:var(--tint);border-radius:6px;padding:.75rem 1rem}
+.ical-hint{max-width:70ch;margin:0 0 1.25rem}.listing-form{display:grid;gap:0;max-width:640px;margin:0 0 1.5rem}
+.listings li{grid-template-columns:1fr auto auto}.listings a{color:var(--deep)}
 .empty{background:var(--tint);border-radius:6px;padding:1.5rem}.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.25rem 0 2rem}
 article{border-top:1px solid var(--line);padding-bottom:1.5rem}article h2{margin-top:1.5rem}article dl{display:grid;grid-template-columns:1fr 1fr;gap:1rem 2rem}article img{display:block;width:260px;max-width:100%}
-@media(max-width:760px){.split{display:block}aside{padding:1.25rem;gap:1.25rem}aside dl{grid-template-columns:1fr 1fr}aside dd{font-size:1.05rem}.grid,.new{grid-template-columns:1fr}.grid{gap:0}.split main{padding-top:2rem}.stays li{grid-template-columns:1fr auto}.stays li button{grid-column:1/-1}#guest>.primary{width:100%}}
+@media(max-width:760px){.split{display:block}aside{padding:1.25rem;gap:1.25rem}aside dl{grid-template-columns:1fr 1fr}aside dd{font-size:1.05rem}.grid,.new{grid-template-columns:1fr}.grid{gap:0}.split main{padding-top:2rem}.stays li,.listings li{grid-template-columns:1fr auto}.stays li button,.listings li a{grid-column:1/-1}#guest>.primary{width:100%}}
 @media print{.noprint,.bar,.wide>h1,.wide>p{display:none!important}.wide{padding:0}article{border:0;break-after:page}}

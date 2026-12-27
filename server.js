@@ -6,6 +6,8 @@ if (!ADMIN_PASSWORD || ADMIN_PASSWORD.length < 12 || !/^[0-9a-f]{64}$/i.test(DAT
   throw new Error('Configuration manquante : lancez « npm run setup » (mot de passe de 12 caractères minimum).');
 }
 const store = require('./store');
+const { parseCalendarUrl, assertPublicHost } = require('./ical');
+const sync = require('./sync');
 
 /* ---------- Outils ---------- */
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -90,12 +92,67 @@ const logged = req => {
 };
 const top = `<header class="bar"><a href="/admin"><strong>${esc(cfg.logement)}</strong></a><form method="post" action="/admin/logout"><button class="link">Se déconnecter</button></form></header>`;
 const loginPage = err => page('Espace hôte', `<main class="solo"><h1>Espace hôte</h1><form method="post" action="/admin/login"><div class="field"><label for="p">Mot de passe</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus></div>${err ? `<p class="error" role="alert">${err}</p>` : ''}<button class="primary">Se connecter</button></form></main>`);
-const adminPage = (db, err = '') => page('Séjours', `${top}<main class="wide"><h1>Séjours</h1>
-<form method="post" action="/admin/stays" class="new"><div class="field"><label for="label">Réservation</label><input id="label" name="label" maxlength="80" placeholder="Ex. Famille Martin" required></div><div class="field"><label for="a">Arrivée</label><input id="a" type="date" name="arrival" required></div><div class="field"><label for="d">Départ</label><input id="d" type="date" name="departure" required></div><button class="primary">Créer le lien</button></form>${err ? `<p class="error" role="alert">${err}</p>` : ''}
-${db.stays.length ? `<ul class="stays">${[...db.stays].sort((a, b) => b.arrival.localeCompare(a.arrival)).map(s => `<li><div><a href="/admin/stays/${s.id}"><strong>${esc(s.label)}</strong></a><p class="hint">${fmt(s.arrival)} au ${fmt(s.departure)}</p></div><span>${s.guests.length} fiche${s.guests.length > 1 ? 's' : ''}</span><button type="button" data-copy="${esc(BASE_URL)}/s/${s.token}">Copier le lien</button></li>`).join('')}</ul>` : '<p class="empty">Aucun séjour. Créez-en un ci-dessus, puis envoyez le lien à votre voyageur.</p>'}</main>`);
+const sourceName = s => s.source === 'airbnb' ? 'Airbnb' : s.source === 'booking' ? 'Booking' : 'Manuel';
+const stayMeta = s => `${sourceName(s)}${s.listingName ? ' · ' + s.listingName : ''} · ${fmt(s.arrival)} au ${fmt(s.departure)}`;
+const fmtWhen = iso => iso ? new Date(iso).toLocaleString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' }) : '';
+const platforms = l => [l.airbnbUrl && 'Airbnb', l.bookingUrl && 'Booking.com'].filter(Boolean).join(' · ') || 'Aucun calendrier';
+const icalHint = `<div class="ical-hint"><p class="hint">Collez le lien d’export iCal. Ces adresses sont privées : ne les partagez pas.</p>
+<p class="hint"><strong>Airbnb</strong> : Calendrier → Disponibilités → Associer des calendriers → copiez le lien du calendrier Airbnb.</p>
+<p class="hint"><strong>Booking.com</strong> : Extranet → Tarifs et disponibilités → Synchroniser les calendriers → Ajouter une connexion au calendrier → Ignorer pour passer à l’exportation, puis copiez le lien. Booking.com n’indique pas le nom du voyageur ; si l’extranet le propose, exportez uniquement les dates réservées.</p></div>`;
+const listingFields = (l = {}) => `<div class="field"><label for="name">Nom de l’annonce</label><input id="name" name="name" maxlength="80" value="${esc(l.name)}" placeholder="Ex. Studio centre" required></div>
+<div class="field"><label for="airbnbUrl">Lien iCal Airbnb</label><input id="airbnbUrl" name="airbnbUrl" type="url" maxlength="500" value="${esc(l.airbnbUrl)}" placeholder="https://www.airbnb.com/calendar/ical/…"></div>
+<div class="field"><label for="bookingUrl">Lien iCal Booking.com</label><input id="bookingUrl" name="bookingUrl" type="url" maxlength="500" value="${esc(l.bookingUrl)}" placeholder="https://ical.booking.com/v1/export?t=…"></div>`;
+function syncNotice(r) {
+  if (!r) return '';
+  const n = (c, one, many) => `${c} ${c > 1 ? many : one}`;
+  const bits = [r.added || r.updated ? `${n(r.added, 'séjour ajouté', 'séjours ajoutés')}, ${n(r.updated, 'mis à jour', 'mis à jour')}.` : 'Aucun nouveau séjour.'];
+  if (r.errors && r.errors.length) bits.push(r.errors.join(' '));
+  return bits.join(' ');
+}
+async function readListingForm(req) {
+  const f = await readForm(req);
+  const name = String(f.name || '').trim().slice(0, 80);
+  const airbnbUrl = String(f.airbnbUrl || '').trim().slice(0, 500);
+  const bookingUrl = String(f.bookingUrl || '').trim().slice(0, 500);
+  const draft = { name, airbnbUrl, bookingUrl };
+  if (!name) return { ...draft, error: 'Indiquez le nom de l’annonce.' };
+  if (!airbnbUrl && !bookingUrl) return { ...draft, error: 'Ajoutez au moins un lien iCal Airbnb ou Booking.com.' };
+  for (const [label, url] of [['Airbnb', airbnbUrl], ['Booking.com', bookingUrl]]) {
+    if (!url) continue;
+    const parsed = parseCalendarUrl(url);
+    if (!parsed) return { ...draft, error: `Le lien ${label} doit être une adresse http(s) valide.` };
+    try { await assertPublicHost(parsed.hostname); }
+    catch { return { ...draft, error: `Le lien ${label} n’est pas autorisé.` }; }
+  }
+  return draft;
+}
+const adminPage = (db, err = '', notice = '', draft = null) => {
+  const listings = db.listings || [];
+  const last = listings.map(l => l.lastSync).filter(Boolean).sort().at(-1);
+  return page('Séjours', `${top}<main class="wide"><h1>Séjours</h1>
+<form method="post" action="/admin/stays" class="new"><div class="field"><label for="label">Réservation</label><input id="label" name="label" maxlength="80" placeholder="Ex. Famille Martin" required></div><div class="field"><label for="a">Arrivée</label><input id="a" type="date" name="arrival" required></div><div class="field"><label for="d">Départ</label><input id="d" type="date" name="departure" required></div><button class="primary">Créer le lien</button></form>
+${listings.some(l => l.airbnbUrl || l.bookingUrl) ? `<div class="syncbar"><form method="post" action="/admin/sync"><button class="primary">Synchroniser</button></form><p class="hint">${last ? `Dernière synchronisation : ${esc(fmtWhen(last))}` : 'Pas encore synchronisé.'}</p></div>` : ''}
+${notice ? `<p class="notice" role="status">${esc(notice)}</p>` : ''}${err && !draft ? `<p class="error" role="alert">${esc(err)}</p>` : ''}
+${db.stays.length ? `<ul class="stays">${[...db.stays].sort((a, b) => b.arrival.localeCompare(a.arrival)).map(s => `<li><div><a href="/admin/stays/${s.id}"><strong>${esc(s.label)}</strong></a><p class="hint">${esc(stayMeta(s))}</p></div><span>${s.guests.length} fiche${s.guests.length > 1 ? 's' : ''}</span><button type="button" data-copy="${esc(BASE_URL)}/s/${s.token}">Copier le lien</button></li>`).join('')}</ul>` : '<p class="empty">Aucun séjour. Créez-en un ci-dessus, ou connectez une annonce pour importer les réservations.</p>'}
+<h2>Annonces connectées</h2>${icalHint}
+${draft && err ? `<p class="error" role="alert">${esc(err)}</p>` : ''}
+<form method="post" action="/admin/listings" class="listing-form">${listingFields(draft || {})}<div><button class="primary">Ajouter l’annonce</button></div></form>
+${listings.length ? `<ul class="stays listings">${listings.map(l => `<li><div><a href="/admin/listings/${l.id}"><strong>${esc(l.name)}</strong></a><p class="hint">${esc(platforms(l))}${l.lastSync ? ` · synchronisé le ${fmtWhen(l.lastSync)} · ${l.lastAdded || 0} ajouté${(l.lastAdded || 0) > 1 ? 's' : ''}, ${l.lastUpdated || 0} mis à jour` : ' · jamais synchronisé'}</p>${l.lastError ? `<p class="error">${esc(l.lastError)}</p>` : ''}</div><form method="post" action="/admin/listings/${l.id}/sync"><button>Synchroniser</button></form><a href="/admin/listings/${l.id}">Modifier</a></li>`).join('')}</ul>` : '<p class="empty">Aucune annonce connectée. Ajoutez un lien iCal pour importer les réservations Airbnb ou Booking.com.</p>'}</main>`);
+};
+function listingPage(l, err = '', draft = l) {
+  return page(l.name, `${top}<main class="wide"><p><a href="/admin">Tous les séjours</a></p><h1>${esc(l.name)}</h1>${icalHint}
+${err ? `<p class="error" role="alert">${esc(err)}</p>` : ''}
+<form method="post" action="/admin/listings/${l.id}" class="listing-form">${listingFields(draft)}<div class="actions"><button class="primary">Enregistrer</button></div></form>
+<form method="post" action="/admin/listings/${l.id}/delete" data-confirm="Retirer cette annonce ? Les séjours déjà importés et leurs fiches seront conservés."><button class="danger">Supprimer l’annonce</button></form></main>`);
+}
+function syncRedirect(r) {
+  const q = new URLSearchParams({ ajoute: String(r.added || 0), maj: String(r.updated || 0) });
+  if (r.errors && r.errors.length) q.set('err', '1');
+  return '/admin?' + q;
+}
 function stayPage(s) {
   const row = (k, v) => v ? `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>` : '';
-  return page(s.label, `${top}<main class="wide"><p class="noprint"><a href="/admin">Tous les séjours</a></p><h1>${esc(s.label)}</h1><p>${fmt(s.arrival)} au ${fmt(s.departure)}</p>
+  return page(s.label, `${top}<main class="wide"><p class="noprint"><a href="/admin">Tous les séjours</a></p><h1>${esc(s.label)}</h1><p>${esc(stayMeta(s))}</p>
 <div class="actions noprint"><button type="button" data-copy="${esc(BASE_URL)}/s/${s.token}">Copier le lien voyageur</button>${s.guests.length ? '<button type="button" id="print">Imprimer les fiches</button>' : ''}<form method="post" action="/admin/stays/${s.id}/delete" data-confirm="Supprimer ce séjour et toutes ses fiches ?"><button class="danger">Supprimer le séjour</button></form></div>
 ${s.guests.map(g => `<article><h2>${esc(g.last)} ${esc(g.first)}</h2><dl>${row('Nationalité', country(g.nationality, 'fr'))}${row('Date de naissance', g.birthDate && fmt(g.birthDate))}${row('Lieu de naissance', g.birthPlace)}${row('Domicile habituel', g.address)}${row('Téléphone', g.phone)}${row('E-mail', g.email)}${row('Arrivée', fmt(s.arrival))}${row('Départ prévu', fmt(s.departure))}${row('Enfants de moins de 15 ans', g.children)}</dl>${g.signature ? `<p class="hint">Signature, le ${fmt(g.at)}</p><img src="${esc(g.signature)}" alt="Signature">` : ''}<form class="noprint" method="post" action="/admin/stays/${s.id}/guests/${g.id}/delete" data-confirm="Supprimer cette fiche ?"><button class="link">Supprimer la fiche</button></form></article>`).join('') || '<p class="empty">Aucune fiche reçue pour ce séjour.</p>'}</main>`);
 }
@@ -143,15 +200,67 @@ async function handle(req, res) {
     if (!CRON_SECRET || !same(req.headers.authorization, `Bearer ${CRON_SECRET}`)) return send(res, 401, '');
     await store.update(() => {}); return send(res, 200, 'ok');
   }
+  if (p === '/api/sync') { // import iCal périodique
+    if (!CRON_SECRET || !same(req.headers.authorization, `Bearer ${CRON_SECRET}`)) return send(res, 401, '');
+    await sync.syncListings(); return send(res, 200, 'ok');
+  }
   if (p === '/admin' || p.startsWith('/admin/')) {
     if (!logged(req)) return send(res, 401, loginPage());
-    if (p === '/admin' && !post) return send(res, 200, adminPage(await store.load()));
+    if (p === '/admin' && !post) {
+      let db = await store.load(), notice = '';
+      if (url.searchParams.has('ajoute')) {
+        notice = syncNotice({
+          added: Number(url.searchParams.get('ajoute')) || 0,
+          updated: Number(url.searchParams.get('maj')) || 0,
+          errors: url.searchParams.has('err') ? ['Un calendrier n’a pas pu être lu. Le détail figure sous l’annonce.'] : []
+        });
+      } else if (sync.isStale(db)) {
+        try { notice = syncNotice(await sync.syncListings()); db = await store.load(); }
+        catch { notice = 'La synchronisation automatique a échoué. Réessayez avec le bouton Synchroniser.'; db = await store.load(); }
+      }
+      return send(res, 200, adminPage(db, '', notice));
+    }
     if (p === '/admin/logout' && post) return redirect(res, '/admin', cookie('', 0));
     if (p === '/admin/stays' && post) {
       const f = await readForm(req), label = String(f.label || '').trim().slice(0, 80);
       if (!label || !isDate(f.arrival) || !isDate(f.departure) || f.departure <= f.arrival) return send(res, 422, adminPage(await store.load(), 'Indiquez un nom et une date de départ postérieure à l’arrivée.'));
-      await store.update(db => { db.stays.push({ id: token(), token: token(), label, arrival: f.arrival, departure: f.departure, guests: [] }); });
+      await store.update(db => { db.stays.push({ id: token(), token: token(), label, arrival: f.arrival, departure: f.departure, guests: [], source: 'manual' }); });
       return redirect(res, '/admin');
+    }
+    if (p === '/admin/sync' && post) {
+      try { return redirect(res, syncRedirect(await sync.syncListings())); }
+      catch { return send(res, 502, adminPage(await store.load(), 'La synchronisation a échoué. Réessayez dans un instant.')); }
+    }
+    if (p === '/admin/listings' && post) {
+      const f = await readListingForm(req);
+      if (f.error) return send(res, 422, adminPage(await store.load(), f.error, '', f));
+      await store.update(db => { db.listings.push({ id: token(), name: f.name, airbnbUrl: f.airbnbUrl, bookingUrl: f.bookingUrl, ignored: [] }); });
+      try { return redirect(res, syncRedirect(await sync.syncListings())); } catch { return redirect(res, '/admin'); }
+    }
+    m = /^\/admin\/listings\/([\w-]{24})(?:\/(sync|delete))?$/.exec(p);
+    if (m) {
+      const listing = (await store.load()).listings.find(x => x.id === m[1]);
+      if (!listing) return send(res, 404, message('Page introuvable', 'Vérifiez l’adresse du lien.'));
+      if (!post && !m[2]) return send(res, 200, listingPage(listing));
+      if (post && m[2] === 'sync') {
+        try { return redirect(res, syncRedirect(await sync.syncListings(listing.id))); }
+        catch { return send(res, 502, adminPage(await store.load(), 'La synchronisation a échoué. Réessayez dans un instant.')); }
+      }
+      if (post && m[2] === 'delete') {
+        await store.update(db => { db.listings = db.listings.filter(x => x.id !== listing.id); });
+        return redirect(res, '/admin');
+      }
+      if (post && !m[2]) {
+        const f = await readListingForm(req);
+        if (f.error) return send(res, 422, listingPage(listing, f.error, f));
+        await store.update(db => {
+          const x = db.listings.find(l => l.id === listing.id);
+          if (!x) return false;
+          x.name = f.name; x.airbnbUrl = f.airbnbUrl; x.bookingUrl = f.bookingUrl;
+          for (const s of db.stays) if (s.listingId === x.id) s.listingName = x.name;
+        });
+        try { return redirect(res, syncRedirect(await sync.syncListings(listing.id))); } catch { return redirect(res, '/admin'); }
+      }
     }
     m = /^\/admin\/stays\/([\w-]{24})(?:\/guests\/([\w-]{24}))?(\/delete)?$/.exec(p);
     const s = m && (await store.load()).stays.find(x => x.id === m[1]);
@@ -160,7 +269,8 @@ async function handle(req, res) {
       await store.update(db => {
         const x = db.stays.find(x => x.id === s.id);
         if (!x) return false;
-        if (m[2]) x.guests = x.guests.filter(g => g.id !== m[2]); else db.stays = db.stays.filter(y => y !== x);
+        if (m[2]) x.guests = x.guests.filter(g => g.id !== m[2]);
+        else { sync.rememberIgnored(db, x); db.stays = db.stays.filter(y => y !== x); }
       });
       return redirect(res, m[2] ? `/admin/stays/${s.id}` : '/admin');
     }
@@ -177,4 +287,6 @@ if (require.main === module) {
   http.createServer(app).listen(PORT, () => console.log(`Site prêt : ${BASE_URL}/admin`));
   const purge = () => store.update(() => {}).catch(e => console.error(e.message));
   purge(); setInterval(purge, 24 * 3600e3).unref();
+  const pull = () => sync.syncListings().catch(e => console.error(e.message));
+  pull(); setInterval(pull, 30 * 60e3).unref();
 }

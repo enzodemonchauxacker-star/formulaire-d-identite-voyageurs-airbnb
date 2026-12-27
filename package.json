@@ -7,7 +7,9 @@
   },
   "scripts": {
     "setup": "node setup.js",
-    "start": "node --env-file-if-exists=.env server.js"
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test",
+    "check": "node --check server.js && node --check store.js && node --check ical.js && node --check sync.js && node --check texts.js && node --check setup.js && node --test"
   },
   "dependencies": {
     "@vercel/blob": "^3.0.1"
